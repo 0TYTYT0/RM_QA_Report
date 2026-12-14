@@ -1,6 +1,8 @@
 name: 导出并总结 RoboMaster 答疑
 
 on:
+  push:
+    branches: ["fix/dashscope-error-details"]
   workflow_dispatch:
   schedule:
     - cron: "0 8 * * 1"
