@@ -79,6 +79,42 @@ def validate_response(response, expected):
     return summaries
 
 
+def api_error_detail(exc):
+    status = getattr(exc, "status_code", None)
+    parts = [f"HTTP {status}" if status else type(exc).__name__]
+    body = exc.body if isinstance(exc.body, dict) else {}
+    error = body["error"] if isinstance(body.get("error"), dict) else body
+    response = getattr(exc, "response", None)
+    headers = response.headers if response is not None else {}
+    # The SDK may unwrap "error" and discard the outer request_id.
+    request_id = getattr(exc, "request_id", None) or body.get("request_id")
+    if not request_id and response is not None:
+        try:
+            data = response.json()
+        except ValueError:
+            data = None
+        if isinstance(data, dict):
+            request_id = data.get("request_id")
+    fields = {
+        "code": error.get("code") or getattr(exc, "code", None),
+        "type": error.get("type") or getattr(exc, "type", None),
+        "message": error.get("message") or (None if status else exc.message),
+        "request_id": request_id
+        or headers.get("x-request-id") or headers.get("x-dashscope-request-id"),
+    }
+    # Avoid dumping headers, request payloads or raw SDK status messages.
+    key = os.getenv("DASHSCOPE_API_KEY", "").strip()
+    for name, value in fields.items():
+        if not isinstance(value, (str, int)) or value == "":
+            continue
+        text = str(value)
+        if key:
+            text = text.replace(key, "***")
+        text = re.sub(r"(?i)\bBearer\s+\S+|\bsk-[\w-]+", "***", text)
+        parts.append(f"{name}={' '.join(text.split())[:500]}")
+    return " | ".join(parts)
+
+
 def request_batch(client, payload, expected):
     options = dict(payload)
     enable_thinking = options.pop("enable_thinking")
@@ -92,9 +128,7 @@ def request_batch(client, payload, expected):
             content = response.choices[0].message.content or ""
             return validate_response(json.loads(content), expected)
         except APIError as exc:
-            detail = getattr(exc, "status_code", None)
-            label = f"HTTP {detail}" if detail else type(exc).__name__
-            raise RuntimeError(f"阿里云百炼请求失败（{label}）") from exc
+            raise RuntimeError(f"阿里云百炼请求失败（{api_error_detail(exc)}）") from None
         except ValueError as exc:
             if attempt == 2:
                 raise RuntimeError(f"DeepSeek 批次失败（{exc}）") from exc
