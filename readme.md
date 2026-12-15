@@ -93,4 +93,6 @@ if ($LASTEXITCODE -ne 0) { throw '报告生成失败' }
 - **Secrets** 中添加 `FEISHU_APP_ID`、`FEISHU_APP_SECRET`、`FEISHU_FOLDER_TOKEN` 和 `FEISHU_ADMIN_OPEN_ID`。
 - **Variables** 中添加 `DOC_DOMAIN`，填写飞书文档域名，例如 `https://example.feishu.cn`。
 
-机器人会分页获取自己加入的群聊，为每个群授予报告阅读权限后发送通知。飞书应用需开通获取群列表的权限。机器人没有加入任何群时，仍会创建云文档。
+日常报告或历史回补工作流创建或更新 PR 后，机器人会私信 `FEISHU_ADMIN_OPEN_ID` 指定的管理员，附上答疑编号范围、条数和 PR 审核链接。请使用当前飞书应用下的管理员 Open ID，并确保管理员在机器人可用范围内。没有待审核变更时不发送私信。
+
+PR 合并后，机器人会分页获取自己加入的群聊，为每个群授予报告阅读权限后发送通知。飞书应用需开通获取群列表的权限。机器人没有加入任何群时，仍会创建云文档。

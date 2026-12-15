@@ -103,7 +103,9 @@ jobs:
           cp "out/history/$REPORT" reports/
           cp out/history/rmqa_2027_history.json data/
 
-      - uses: peter-evans/create-pull-request@v8
+      - name: 创建或更新历史回补 PR
+        uses: peter-evans/create-pull-request@v8
+        id: pr
         with:
           branch: automation/rmqa-history
           base: ${{ github.event.repository.default_branch }}
@@ -116,3 +118,17 @@ jobs:
           add-paths: |
             data/rmqa_2027_history.json
             reports/${{ needs.summarize.outputs.report }}
+
+      - name: 安装飞书通知依赖
+        if: steps.pr.outputs.pull-request-url
+        run: python -m pip install -r requirements.txt
+
+      - name: 私信飞书管理员审核报告
+        if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
+        env:
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_ADMIN_OPEN_ID: ${{ secrets.FEISHU_ADMIN_OPEN_ID }}
+          REVIEW_URL: ${{ steps.pr.outputs.pull-request-url }}
+          REPORT_PATH: out/history/${{ needs.summarize.outputs.report }}
+        run: python scripts/feishu.py --review-url "$REVIEW_URL" -- "$REPORT_PATH"

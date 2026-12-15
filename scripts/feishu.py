@@ -144,15 +144,15 @@ class Feishu:
         )
 
     # 通用消息发送接口
-    def send_message(self, chat_id, msg_type, content):
+    def send_message(self, receive_id, msg_type, content, *, receive_id_type="chat_id"):
         return self.request(
             "POST",
             "/im/v1/messages",
             params={
-                "receive_id_type": "chat_id"
+                "receive_id_type": receive_id_type
             },
             json={
-                "receive_id": chat_id,
+                "receive_id": receive_id,
                 "msg_type": msg_type,
                 "content": json.dumps(
                     content,
@@ -162,9 +162,9 @@ class Feishu:
         )
 
     # 发送 Markdown 卡片
-    def send_markdown(self, chat_id, title, markdown):
+    def send_markdown(self, receive_id, title, markdown, *, receive_id_type="chat_id"):
         return self.send_message(
-            chat_id,
+            receive_id,
             "interactive",
             {
                 "schema": "2.0",
@@ -183,7 +183,17 @@ class Feishu:
                         }
                     ]
                 }
-            }
+            },
+            receive_id_type=receive_id_type,
+        )
+
+    def notify_admin(self, name, markdown, review_url):
+        message = "答疑报告已生成，等待审核。" + question_summary(markdown)
+        self.send_markdown(
+            os.environ["FEISHU_ADMIN_OPEN_ID"],
+            f"规则答疑报告 {name}",
+            f"{message}\n\n[查看并审核 PR]({review_url})",
+            receive_id_type="open_id",
         )
 
     # 发布报告
@@ -195,19 +205,7 @@ class Feishu:
         self.grant_document_admin(doc_id, admin_open_id)
 
         url = f"{doc_domain}/docx/{doc_id}"
-        question_ids = {
-            int(value)
-            for value in re.findall(
-                r"^###[ \t]+(?:QA|#)([0-9]+)(?=[ \t]|\r?$)", markdown, re.MULTILINE
-            )
-        }
-        notification = "报告已发布。"
-        if question_ids:
-            first_id, last_id = min(question_ids), max(question_ids)
-            id_range = f"#{first_id}"
-            if first_id != last_id:
-                id_range += f"–#{last_id}"
-            notification += f"\n\n本次答疑编号范围：{id_range}（共 {len(question_ids)} 条）"
+        notification = "答疑摘要已发布。" + question_summary(markdown)
 
         message = f"{notification}\n\n[查看完整报告]({url})"
         failures = []
@@ -226,8 +224,26 @@ class Feishu:
 
         return url
 
+
+def question_summary(markdown):
+    question_ids = {
+        int(value)
+        for value in re.findall(
+            r"^###[ \t]+(?:QA|#)([0-9]+)(?=[ \t]|\r?$)", markdown, re.MULTILINE
+        )
+    }
+    if not question_ids:
+        return ""
+    first_id, last_id = min(question_ids), max(question_ids)
+    id_range = f"#{first_id}"
+    if first_id != last_id:
+        id_range += f"–#{last_id}"
+    return f"\n\n本次总结的答疑编号范围：{id_range}（共 {len(question_ids)} 条）"
+
+
 def main():
     parser = argparse.ArgumentParser(description="发布 Markdown 答疑报告到飞书")
+    parser.add_argument("--review-url", help="仅私信管理员审核此 PR，不发布文档或群通知")
     parser.add_argument("reports", nargs="+", type=Path)
     args = parser.parse_args()
 
@@ -251,10 +267,18 @@ def main():
         return
 
     feishu = Feishu()
+    if args.review_url is not None:
+        if not args.review_url.strip():
+            parser.error("审核链接不能为空")
+        for name, markdown in reports:
+            feishu.notify_admin(name, markdown, args.review_url)
+            print(f"已私信管理员审核报告：{name}")
+        return
+
     chat_ids = list(dict.fromkeys(chat["chat_id"] for chat in feishu.get_chats()))
     print(f"找到 {len(chat_ids)} 个机器人所在群聊")
     for name, markdown in reports:
-        url = feishu.publish_report(chat_ids, f"RoboMaster 答疑报告 {name}", markdown)
+        url = feishu.publish_report(chat_ids, f"规则答疑报告 {name}", markdown)
         print(f"发布成功：{url}")
 
 
