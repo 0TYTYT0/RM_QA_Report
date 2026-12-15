@@ -186,8 +186,18 @@ def fill_report_template(template, values):
     return re.sub(r"\{([^{}]+)\}", lambda match: values[match[1]], template)
 
 
+def escape_markdown(text):
+    # 先转义原文中的反斜杠和行内标记，再处理行首的列表、分隔线等。
+    text = re.sub(r"([\\`*_\[\]<>~|&$#])", r"\\\1", text)
+    text = re.sub(r"^([0-9]{1,9})([.)])", r"\1\\\2", text, flags=re.MULTILINE)
+    text = re.sub(r"^([-+=])", r"\\\1", text, flags=re.MULTILINE)
+    # 行首缩进可能触发代码块，或让后面的标记被识别为列表。
+    return re.sub(r"^[ \t](?=[^\n]*\S)", lambda m: "&#32;" if m[0] == " " else "&#9;", text, flags=re.MULTILINE)
+
+
 def format_quoted_text(text):
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = escape_markdown(text).split("\n")
     quoted = [lines[0]]
     for previous, line in zip(lines, lines[1:]):
         if previous.strip() and line.strip():
@@ -220,9 +230,10 @@ def render_report(template, day, items, indexed):
             "战队名": (record.get("team") or "").strip() or "未标注战队",
             "一个或多个关键词": "、".join(item["keywords"]),
             "摘要正文": item["summary"],
-            "提问原文": format_quoted_text(record["question"] or "（原始提问为空）"),
-            "答复原文": format_quoted_text(answer),
         }
+        values = {key: escape_markdown(" ".join(value.splitlines())) for key, value in values.items()}
+        values["提问原文"] = format_quoted_text(record["question"] or "（原始提问为空）")
+        values["答复原文"] = format_quoted_text(answer)
         if item["is_invalid"]:
             invalid_entries.append(fill_report_template(invalid_entry, values))
         else:
