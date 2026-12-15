@@ -10,6 +10,7 @@ from pathlib import Path
 from openai import APIError, OpenAI
 
 from diff_rmqa import compare, normalize_answer
+from history_rmqa import PROGRESS, SNAPSHOT, load_history
 from prepare_rmqa import ROOT, model_input_parts
 
 
@@ -206,7 +207,7 @@ def format_quoted_text(text):
     return "\n".join(quoted)
 
 
-def render_report(template, day, items, indexed):
+def render_report(template, day, items, indexed, *, history_range=None):
     template = re.sub(r"^>\\$", ">", template, flags=re.MULTILINE)
     title, _, body = template.strip().partition("\n\n")
     valid, separator, invalid = body.partition("\n## 无效答疑汇总\n")
@@ -239,8 +240,13 @@ def render_report(template, day, items, indexed):
         else:
             groups.setdefault(category, []).append(fill_report_template(entry, values))
 
-    sections = [title.replace("YYYY-MM-DD", day)]
+    heading = title.replace("YYYY-MM-DD", day)
+    if history_range:
+        heading += f"（历史回顾 {history_range}）"
+    sections = [heading]
     for category, entries in groups.items():
+        if history_range:
+            category = "历史答疑"
         sections.extend([category_heading.replace("{变化类型}", category), *entries])
     if invalid_entries:
         sections.extend(["## 无效答疑汇总", *invalid_entries])
@@ -249,24 +255,42 @@ def render_report(template, day, items, indexed):
 
 def main():
     parser = argparse.ArgumentParser(description="调用阿里云百炼 DeepSeek 并生成答疑摘要草稿")
-    parser.add_argument("--changes", type=Path, default=ROOT / "out/changes.json")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--changes", type=Path, default=ROOT / "out/changes.json")
+    source.add_argument("--history", action="store_true", help="从发布快照回补下一批历史答疑")
     parser.add_argument("--template", type=Path, default=ROOT / "model_input_template.txt")
     parser.add_argument("--report-template", type=Path, default=ROOT / "reports/report_template.md")
-    parser.add_argument("--output-dir", type=Path, default=ROOT / "out")
+    parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--model", default=os.getenv("DASHSCOPE_MODEL") or "deepseek-v4.1-flash")
     parser.add_argument("--batch-size", type=int, default=15)
     parser.add_argument("--export-requests", action="store_true", help="导出分批请求体，无需 API 密钥")
     parser.add_argument("--date", type=date.fromisoformat, default=datetime.now(timezone(timedelta(hours=8))).date())
     args = parser.parse_args()
+    args.output_dir = args.output_dir or ROOT / ("out/history" if args.history else "out")
     if args.batch_size < 1:
         parser.error("--batch-size 必须大于 0")
 
     try:
-        changes = json.loads(args.changes.read_text(encoding="utf-8"))
+        history_range = None
+        inputs = {args.template.resolve(), args.report_template.resolve()}
+        if args.history:
+            inputs.update({PROGRESS.resolve(), SNAPSHOT.resolve()})
+            changes, remaining = load_history()
+            if not changes["新增答疑"]:
+                print("历史答疑已全部回补")
+                return
+            history_range = f"QA{remaining + 1}-{changes['新增答疑'][0]['id']}"
+            history_outputs = {args.output_dir / PROGRESS.name, args.output_dir / "changes.json"}
+            if any(path.resolve() in inputs for path in history_outputs):
+                raise ValueError("历史回补输出文件与输入文件冲突")
+            args.output_dir.mkdir(parents=True, exist_ok=True)
+            (args.output_dir / "changes.json").write_text(json_text(changes), encoding="utf-8")
+        else:
+            inputs.add(args.changes.resolve())
+            changes = json.loads(args.changes.read_text(encoding="utf-8"))
         indexed = index_changes(changes)
         if changes["丢失答疑"]:
             parser.exit(2, "本次快照存在缺失答疑，请先核对 changes.json\n")
-        inputs = {path.resolve() for path in (args.changes, args.template, args.report_template)}
         if args.export_requests:
             export_path = args.output_dir / "deepseek_requests.json"
             if export_path.resolve() in inputs:
@@ -286,17 +310,20 @@ def main():
         base_url = os.getenv("DASHSCOPE_BASE_URL", "").strip() or BASE_URL
         template = args.report_template.read_text(encoding="utf-8")
         day = args.date.isoformat()
-        report_path = args.output_dir / f"{day}.md"
+        suffix = f"-{history_range}" if history_range else ""
+        report_path = args.output_dir / f"{day}{suffix}.md"
         summary_path = args.output_dir / "summary.json"
         if inputs.intersection({report_path.resolve(), summary_path.resolve()}):
             raise ValueError("输出文件与输入文件冲突")
 
         with OpenAI(api_key=api_key, base_url=base_url, timeout=120, max_retries=2) as client:
             items = summarize(client, indexed, args)
-        report = render_report(template, day, items, indexed)
+        report = render_report(template, day, items, indexed, history_range=history_range)
         args.output_dir.mkdir(parents=True, exist_ok=True)
         report_path.write_text(report, encoding="utf-8")
         summary_path.write_text(json_text({"items": items}), encoding="utf-8")
+        if args.history:
+            (args.output_dir / PROGRESS.name).write_text(json_text({"next_id": remaining}), encoding="utf-8")
     except (OSError, ValueError, RuntimeError, KeyError) as exc:
         parser.exit(1, f"生成摘要失败：{exc}\n")
     print(f"已生成 {summary_path} 和 {report_path}")

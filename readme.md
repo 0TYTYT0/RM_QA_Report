@@ -70,6 +70,18 @@ if ($LASTEXITCODE -ne 0) { throw '报告生成失败' }
 
 无变更时，工作流仍会上传差异文件和注明「本次没有答疑变更」的报告，跳过模型调用和 PR。
 
+## 历史答疑回补
+
+[回补 RoboMaster 历史答疑](.github/workflows/rmqa-history.yml) 每周二、周五、周六北京时间 10:30 运行，也可手动触发。它直接读取仓库中的[发布快照](data/rmqa_2027_published.json)，从 QA490 开始按编号倒序回补，每批 30 条原始答疑，包含无效答疑和待反馈条目。首批为 QA490 至 QA461，末批为 QA10 至 QA1，共 17 批。若批内缺号，工作流会报错并保留进度。
+
+默认分支通过 `automation/rmqa-history` 提交 `reports/YYYY-MM-DD-QA461-490.md` 这类历史报告和[回补进度](data/rmqa_2027_history.json)。`next_id` 表示下一批起始编号，合并 PR 后才推进，同时触发飞书发布。回补不改动发布快照和 README 的最新报告链接。上批 PR 仍待审核或 `next_id` 为 0 时，定时任务跳过模型调用。关闭 PR 且未合并时，下次重新生成同一批。
+
+本地预览下一批请求无需 API Key。去掉 `--export-requests` 即可使用原有百炼配置生成报告和进度草稿，结果保存在 `out/history/`。
+
+```powershell
+& $python -X utf8 scripts/summarize_rmqa.py --history --export-requests
+```
+
 ## 审核与发布
 
 默认分支运行成功且有变更时，工作流会通过 `automation/rmqa-publication` 创建或更新待审核 PR。合并 PR 会一并发布本轮报告、更新发布基线和 README 顶部的最新报告链接。若运行期间发布基线已经被更新，请基于新基线重新运行。

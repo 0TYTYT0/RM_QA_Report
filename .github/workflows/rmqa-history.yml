@@ -1,0 +1,118 @@
+name: 回补 RoboMaster 历史答疑
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 10 * * 2,5,6"
+      timezone: Asia/Shanghai
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: rmqa-history
+  cancel-in-progress: false
+
+jobs:
+  summarize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      report: ${{ steps.report.outputs.file }}
+      baseline: ${{ steps.check.outputs.baseline }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 检查历史进度和待审核 PR
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASELINE: ${{ hashFiles('data/rmqa_2027_published.json', 'data/rmqa_2027_history.json') }}
+        run: |
+          if jq -e '.next_id == 0' data/rmqa_2027_history.json >/dev/null; then
+            echo "历史回补已完成"
+            exit 0
+          fi
+          pending=$(gh pr list --head automation/rmqa-history --state open --json number --jq 'length')
+          if [[ "$pending" != 0 ]]; then
+            echo "上一批历史报告仍在审核，跳过本轮"
+            exit 0
+          fi
+          echo "baseline=$BASELINE" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v7
+        if: steps.check.outputs.baseline
+        with:
+          python-version: "3.12"
+
+      - name: 生成历史答疑报告
+        id: report
+        if: steps.check.outputs.baseline
+        env:
+          DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
+          DASHSCOPE_BASE_URL: ${{ vars.DASHSCOPE_BASE_URL }}
+        run: |
+          python -m pip install -r requirements.txt
+          python -u scripts/summarize_rmqa.py --history
+          reports=(out/history/*-QA*.md)
+          [[ ${#reports[@]} == 1 && -s "${reports[0]}" && -s out/history/rmqa_2027_history.json ]]
+          echo "file=$(basename "${reports[0]}")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.report.outputs.file
+        with:
+          name: rmqa-history
+          path: |
+            out/history/changes.json
+            out/history/rmqa_2027_history.json
+            out/history/*.md
+          if-no-files-found: error
+
+  propose:
+    needs: summarize
+    if: needs.summarize.outputs.report && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rmqa-history
+          path: out/history
+
+      - name: 核对快照和进度
+        env:
+          EXPECTED: ${{ needs.summarize.outputs.baseline }}
+          CURRENT: ${{ hashFiles('data/rmqa_2027_published.json', 'data/rmqa_2027_history.json') }}
+          REPORT: ${{ needs.summarize.outputs.report }}
+        run: |
+          if [[ "$CURRENT" != "$EXPECTED" ]]; then
+            echo "快照或回补进度已更新，请重新运行"
+            exit 1
+          fi
+          [[ ! -e "reports/$REPORT" ]]
+          cp "out/history/$REPORT" reports/
+          cp out/history/rmqa_2027_history.json data/
+
+      - uses: peter-evans/create-pull-request@v8
+        with:
+          branch: automation/rmqa-history
+          base: ${{ github.event.repository.default_branch }}
+          delete-branch: true
+          title: 回补历史答疑 ${{ needs.summarize.outputs.report }}
+          commit-message: 回补历史答疑并推进回补进度
+          body: |
+            请一并审核历史报告与下一批起始编号。合并后发布到飞书。
+            工作流运行：${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          add-paths: |
+            data/rmqa_2027_history.json
+            reports/${{ needs.summarize.outputs.report }}
