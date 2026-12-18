@@ -199,15 +199,19 @@ class Feishu:
     # 发布报告
     def publish_report(self, chat_ids, title, markdown):
         admin_open_id = os.environ["FEISHU_ADMIN_OPEN_ID"]
-        doc_domain = os.environ["DOC_DOMAIN"]
+        doc_domain = os.environ["DOC_DOMAIN"].rstrip("/")
         doc_id = self.create_document(title, markdown)
 
         self.grant_document_admin(doc_id, admin_open_id)
 
         url = f"{doc_domain}/docx/{doc_id}"
-        notification = "答疑摘要已发布。" + question_summary(markdown)
+        notification = "答疑总结已完成。" + question_summary(markdown)
 
         message = f"{notification}\n\n[查看完整报告]({url})"
+        folder_token = os.environ["FEISHU_FOLDER_TOKEN"]
+        if folder_token:
+            folder_url = f"{doc_domain}/drive/folder/{folder_token}"
+            message += f" ｜ [查看报告文件夹]({folder_url})"
         failures = []
         for index, chat_id in enumerate(chat_ids, start=1):
             try:
